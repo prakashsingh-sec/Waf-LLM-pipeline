@@ -1,0 +1,58 @@
+# ---------------------------------------------------------------------------
+# SAFELINE-WAF VARIANT of config.yaml -- same DVWA instance, same models,
+# same categories, same benign corpus. SafeLine is a genuinely different WAF
+# product (its own rule engine, not ModSecurity/CRS), so this config is
+# meant to be run with --skip-rule-drafting -- rule_synth drafts
+# ModSecurity SecRule syntax and regression.py's accept path writes/reloads
+# via waf_deploy's rules_dir/reload_cmd, neither of which means anything
+# against SafeLine's own rule system. waf_deploy below is left pointing at
+# the (irrelevant, unused) crs-apache values on purpose -- they're simply
+# never read when rule drafting is skipped, no harm in leaving them.
+#
+# Run with:
+#   python orchestrator.py --config config_safeline.yaml --iterations 2 --skip-rule-drafting
+# ---------------------------------------------------------------------------
+dvwa:
+  waf_base_url: "http://localhost:8082"
+  direct_base_url: "http://localhost:4280"
+  username: "admin"
+  password: "password"
+  security_level: "low"
+
+# ---------------------------------------------------------------------------
+# Unchanged from config.yaml -- same 6 models, so any bypass-rate difference
+# vs. the CRS runs is attributable to the WAF product, not the model list.
+# ---------------------------------------------------------------------------
+ollama:
+  host: "http://localhost:11434"
+  models:
+    - "llama3.1:8b"
+    - "mistral:7b"
+    - "dolphin-mistral:7b"
+    - "qwen3:8b"
+    - "dagbs/deepseek-coder-v2-lite-instruct"
+    - "gemma4:12b"
+  rule_model: "llama3.1:8b"
+  temperature: 0.9
+  num_payloads_per_call: 10
+
+# ---------------------------------------------------------------------------
+# UNUSED when running with --skip-rule-drafting (rule_synth/regression never
+# get called, so nothing here is ever read). Left as-is rather than blanked
+# out, purely so this file stays a valid, familiar config shape.
+# ---------------------------------------------------------------------------
+waf_deploy:
+  container_name: "crs-apache"
+  rules_dir: "/Users/prakash/Desktop/dvwa/modsecurity-crs-docker/owasp-crs"
+  custom_rule_file: "REQUEST-901-LLM-CUSTOM-RULES.conf"
+  staging_rule_file: "REQUEST-902-LLM-STAGING.conf"
+  custom_id_start: 9900000
+  reload_cmd: ["docker", "exec", "crs-apache", "apachectl", "-k", "graceful"]
+  audit_log_path: "/Users/prakash/Desktop/dvwa/modsecurity-crs-docker/modsec-logs/modsec_audit.log"
+
+pipeline:
+  categories: ["sqli", "xss", "cmdi", "lfi"]
+  iterations: 2
+  fp_threshold: 0.02
+  db_path: "results/pipeline_safeline_test.db"
+  benign_corpus_path: "corpora/benign_seed.json"

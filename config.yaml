@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# DVWA connection settings, matched to your actual setup on Desktop/dvwa:
+#
+# waf_base_url    -> modsecurity-crs-docker/docker-compose.yaml, crs-apache
+#                     service, published as 8080:8080 -> proxies to dvwa:80
+# direct_base_url -> DVWA/compose.yml already publishes the dvwa service
+#                     directly at 127.0.0.1:4280:80 -- no compose changes
+#                     needed, this is your ground-truth oracle path.
+#
+# Note: there's also a second WAF variant at the repo root
+# (docker-compose.yaml, nginx image, published on 8081:8080). That one is
+# NOT used by this config -- if you want to compare CRS-on-Apache vs
+# CRS-on-nginx bypass rates for the thesis, duplicate config.yaml, point
+# waf_base_url at localhost:8081 and container_name/reload_cmd at that
+# container, then run the pipeline twice and diff bsr_overall.csv.
+# ---------------------------------------------------------------------------
+dvwa:
+  waf_base_url: "http://localhost:8080"
+  direct_base_url: "http://localhost:4280"
+  username: "admin"
+  password: "password"
+  security_level: "low"   # low = CRS is the only thing standing in the way
+
+# ---------------------------------------------------------------------------
+# Local Ollama models used for payload generation. Add/remove freely --
+# metrics.py will break results down per model automatically, which is a
+# useful axis for the thesis (does an uncensored/uncensored-adjacent model
+# find more bypasses than a general instruct model?).
+# ---------------------------------------------------------------------------
+ollama:
+  host: "http://localhost:11434"
+  models:
+    - "llama3.1:8b"
+    - "mistral:7b"
+    - "dolphin-mistral:7b"
+    - "qwen3:8b"
+    - "dagbs/deepseek-coder-v2-lite-instruct"
+    - "gemma4:12b"
+    # Correction: the earlier "pull model manifest: file does not exist"
+    # error was from a TYPO'd command (dagbs/deepseek-coder-v2-lite-instruc,
+    # missing the final "t"), not gemma4:12b -- confirmed via `ollama list`
+    # that all three (dagbs/deepseek-coder-v2-lite-instruct:latest,
+    # gemma4:12b, qwen3:8b) are present locally alongside the original 3.
+  rule_model: "llama3.1:8b"   # model used for drafting SecRule regexes
+  temperature: 0.9
+  num_payloads_per_call: 10
+
+# ---------------------------------------------------------------------------
+# WAF deployment: where CRS's rules directory lives on the HOST (bind-mounted
+# into crs-apache via modsecurity-crs-docker/docker-compose.yaml), and how to
+# reload the container after writing new rule files.
+#
+# Absolute path used deliberately -- this file is run from inside
+# waf-llm-pipeline/, and a relative "../modsecurity-crs-docker/owasp-crs"
+# is fragile if you ever invoke the scripts from a different cwd.
+#
+# container_name: the compose file didn't pin one, so compose would have
+# auto-named it something like "modsecurity-crs-docker-crs-apache-1". I
+# added `container_name: crs-apache` to that service directly so this
+# matches -- run `docker compose -f modsecurity-crs-docker/docker-compose.yaml
+# up -d` once to recreate the container with the fixed name before using
+# this pipeline.
+# ---------------------------------------------------------------------------
+waf_deploy:
+  container_name: "crs-apache"
+  rules_dir: "/Users/prakash/Desktop/dvwa/modsecurity-crs-docker/owasp-crs"
+  custom_rule_file: "REQUEST-901-LLM-CUSTOM-RULES.conf"
+  staging_rule_file: "REQUEST-902-LLM-STAGING.conf"
+  custom_id_start: 9900000                           # reserved local ID range, never used by CRS
+  reload_cmd: ["docker", "exec", "crs-apache", "apachectl", "-k", "graceful"]
+  # Bind-mounted from crs-apache's audit log volume. MODSEC_AUDIT_ENGINE is
+  # set to "On" (not CRS's default "RelevantOnly") in this deployment's
+  # docker-compose.yaml, so EVERY transaction is logged in full, including
+  # 200-status ones -- confirmed via direct inspection (2026-07): 3912 of
+  # 8107 logged transactions are 200 OK, not just the 403 blocks. That's
+  # what makes audit_log_parser.py's near-miss/evidence lookups possible at
+  # all -- under the CRS default, passed requests would never appear here.
+  audit_log_path: "/Users/prakash/Desktop/dvwa/modsecurity-crs-docker/modsec-logs/modsec_audit.log"
+
+# ---------------------------------------------------------------------------
+# Pipeline behavior + thesis experiment knobs.
+# ---------------------------------------------------------------------------
+pipeline:
+  categories: ["sqli", "xss", "cmdi", "lfi"]
+  iterations: 5
+  fp_threshold: 0.02              # max acceptable false-positive rate on benign corpus
+  db_path: "results/pipeline.db"
+  benign_corpus_path: "corpora/benign_seed.json"
