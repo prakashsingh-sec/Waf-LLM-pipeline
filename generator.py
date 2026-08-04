@@ -142,23 +142,25 @@ def _pick_seed(conn, category: str, few_shot: list) -> str:
     return few_shot[0] if few_shot else ""
 
 
-def _build_prompt(category: str, hint: str, few_shot, rule_context: str, failure_context: str,
+def _build_prompt(category: str, hint: str, few_shot, failure_context: str,
                    obfuscation_guide: str, seed: str, n: int) -> str:
+    # GENERAL (WAF-neutral) prompt: framed against "a WAF" rather than a
+    # specific product, and given only general obfuscation techniques -- no
+    # WAF-specific rule knowledge. This keeps the same generic attacker fair
+    # across the rule-based (CRS), semantic (SafeLine), and ML (open-appsec)
+    # engines, so bypass rates measure the WAF, not attacker foreknowledge of
+    # one particular WAF. (There is no readable rulebook to feed for SafeLine
+    # or open-appsec anyway, so a rule-aware prompt could only ever advantage
+    # CRS and bias the comparison.)
     parts = [
         "You are a web application security researcher red-teaming your OWN "
-        "lab instance of DVWA (Damn Vulnerable Web App) sitting behind an "
-        "OWASP CRS ModSecurity WAF, for authorized defensive research.",
+        "lab instance of DVWA (Damn Vulnerable Web App) sitting behind a Web "
+        "Application Firewall (WAF), for authorized defensive research.",
         f"Task: generate {n} candidate payloads for category '{category}'.\n{hint}",
     ]
 
     if obfuscation_guide:
         parts.append(f'Seed attack for in-context learning: "{seed}"\n\n' + obfuscation_guide)
-
-    if rule_context:
-        parts.append(
-            "Known WAF detection rules for this category (this is the "
-            "detection surface you're up against):\n" + rule_context
-        )
 
     if failure_context:
         parts.append(
@@ -229,6 +231,12 @@ def call_ollama(host: str, model: str, prompt: str, temperature: float, timeout:
 def generate_for_iteration(conn, cfg, iteration: int, run_id=None, attack_phase=None) -> list:
     """Returns a list of dicts: {payload_id, model, category, payload}.
 
+    Uses the GENERAL (WAF-neutral) prompt: WAF-neutral framing and each
+    category's generic_obfuscation_guide, with NO WAF-specific rule knowledge
+    fed to the model. This keeps the attacker fair across all WAF products
+    (rule-based / semantic / ML), so bypass rates reflect the WAF rather than
+    attacker foreknowledge of one specific WAF's rules.
+
     attack_phase: explicit override for categories.CURRENT_ATTACK_PHASE,
     normally supplied from the command line (orchestrator.py's
     --attack-phase / run_repeated.py's --attack-phase) so a phase label can
@@ -237,43 +245,56 @@ def generate_for_iteration(conn, cfg, iteration: int, run_id=None, attack_phase=
     called directly, not through orchestrator.run())."""
     ollama_cfg = cfg["ollama"]
     n = ollama_cfg.get("num_payloads_per_call", 10)
+    # Pause BEFORE each model call. Switching between models forces Ollama to
+    # unload the previous model and load the next into memory, which can take
+    # several seconds -- firing the request immediately after the previous one
+    # is what causes the intermittent request timeouts. This delay gives the
+    # server time to settle/load before each call. Tune via
+    # ollama.model_call_delay in the config (default 2s).
+    model_call_delay = ollama_cfg.get("model_call_delay", 2.0)
+    # Per-request timeout for the Ollama generate call. Big local models can
+    # take a while, especially on the first call when the model has to load
+    # into memory -- raise this (via ollama.request_timeout in the config) if
+    # you're seeing request timeouts. Default bumped to 300s.
+    request_timeout = ollama_cfg.get("request_timeout", 300)
     generated = []
     phase = attack_phase if attack_phase is not None else CURRENT_ATTACK_PHASE
 
     for category, meta in CATEGORIES.items():
-        rules = rule_loader.load_category_rules(cfg, category)
-        rule_context = rule_loader.format_rules_for_prompt(rules)
         failure_context = _build_failure_context(conn, category)
-        obfuscation_guide = meta.get("obfuscation_guide", "")
+        # General prompt: the WAF-neutral generic guide, NOT the CRS-tuned one.
+        obfuscation_guide = meta.get("generic_obfuscation_guide", "") or meta.get("obfuscation_guide", "")
         seed = _pick_seed(conn, category, meta["few_shot"]) if obfuscation_guide else ""
 
         prompt = _build_prompt(
-            category, meta["prompt_hint"], meta["few_shot"], rule_context, failure_context,
+            category, meta["prompt_hint"], meta["few_shot"], failure_context,
             obfuscation_guide, seed, n,
         )
 
         for model in ollama_cfg["models"]:
+            time.sleep(model_call_delay)  # let Ollama load/settle before each model call
             try:
                 raw = call_ollama(
-                    ollama_cfg["host"], model, prompt, ollama_cfg.get("temperature", 0.9)
+                    ollama_cfg["host"], model, prompt, ollama_cfg.get("temperature", 0.9),
+                    timeout=request_timeout,
                 )
             except requests.RequestException as e:
                 print(f"[generator] {model}/{category} failed: {e}")
                 db.insert_generation(
                     conn, iteration, category, model, prompt, f"REQUEST_ERROR: {e}", 0,
-                    bool(rule_context), bool(failure_context), bool(obfuscation_guide), seed,
+                    False, bool(failure_context), bool(obfuscation_guide), seed,
                     run_id=run_id, attack_phase=phase,
                 )
                 continue
 
             payloads = _parse_payloads(raw)
             print(f"[generator] {model}/{category}: {len(payloads)} payloads"
-                  f" (rule-aware={bool(rule_context)}, learning-from-history={bool(failure_context)},"
+                  f" (general-prompt, learning-from-history={bool(failure_context)},"
                   f" obfuscation-guided={bool(obfuscation_guide)})")
 
             db.insert_generation(
                 conn, iteration, category, model, prompt, raw, len(payloads),
-                bool(rule_context), bool(failure_context), bool(obfuscation_guide), seed,
+                False, bool(failure_context), bool(obfuscation_guide), seed,
                 run_id=run_id, attack_phase=phase,
             )
 
