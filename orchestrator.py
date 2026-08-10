@@ -1,17 +1,14 @@
 """Main loop tying every stage together, one iteration at a time:
 
-  1. generate payloads (Ollama, per model per category) -- informed by
-     static CRS rule awareness (rule_loader.py) and by this pipeline's OWN
-     empirical attack history (blocked / bypassed / invalid payloads from
-     earlier iterations, pulled from SQLite). No WAF-side log access is
-     used anywhere in this loop -- the only feedback signal is what the
-     harness itself observed when it sent a request and got a response
+  1. generate payloads (Ollama, per model per category) -- informed by this
+     pipeline's OWN empirical attack history (blocked / bypassed / invalid
+     payloads from earlier iterations, pulled from SQLite). No WAF-side log
+     access is used anywhere in this loop -- the only feedback signal is what
+     the harness itself observed when it sent a request and got a response
      back, exactly like a real black-box attacker iterating against a WAF.
   2. test them through both the WAF path and the direct oracle path
-  3. classify confirmed bypasses
-  4. for each confirmed bypass: draft a rule, stage it, run the regression
-     gate, accept or reject
-  5. log everything to SQLite
+  3. classify each result as detected / bypassed / unblocked-non-exploit
+  4. log everything to SQLite
 
 Run with:  python orchestrator.py --config config.yaml --iterations 5
 Then:      python metrics.py --db results/pipeline.db
@@ -26,32 +23,19 @@ import yaml
 import db
 import generator
 import classifier
-import rule_synth
-import regression
 from harness import build_clients
 
 
-def run(cfg_path: str, iterations: int = None, attack_phase: str = None, rule_phase: str = None,
-        skip_rule_drafting: bool = False):
-    """attack_phase / rule_phase: explicit phase labels for this invocation,
-    normally passed straight from the command line (see --attack-phase /
-    --rule-phase below). Threaded through to generator.py (tags
-    payloads.attack_phase / generations.attack_phase) and rule_synth.py
-    (tags rules.rule_synth_phase / rule_drafts.rule_synth_phase). Leave both
-    None for a run that shouldn't be labeled with any particular phase --
-    falls back to whatever categories.CURRENT_ATTACK_PHASE /
-    rule_synth.CURRENT_RULE_SYNTH_PHASE are currently set to in code.
+def run(cfg_path: str, iterations: int = None, attack_phase: str = None):
+    """attack_phase: an explicit phase label for this invocation, passed
+    straight from the command line (see --attack-phase). Threaded through to
+    generator.py (tags payloads.attack_phase / generations.attack_phase). Leave
+    None to fall back to categories.CURRENT_ATTACK_PHASE.
 
-    skip_rule_drafting: if True, skip rule_synth.synthesize_rules_for_bypasses()
-    and regression.evaluate_candidate() entirely, every iteration -- pure
-    red-team run, generate+test+classify only, no draft/stage/regression-
-    test/reload step. rule_synth drafts ModSecurity SecRule syntax and
-    regression.py's accept path writes/reloads via waf_deploy's
-    rules_dir/reload_cmd (crs-apache/crs-nginx specific) -- neither means
-    anything against a WAF product with its own incompatible rule engine
-    (e.g. SafeLine), so there's no sensible rule to draft or config to
-    reload there. Confirmed bypasses are still fully logged either way;
-    this only skips the defense-side half of the loop."""
+    This is a pure attack-side pipeline: for each iteration it generates
+    payloads, tests them against the WAF(s) and the no-WAF oracle path, and
+    classifies each result as detected / bypassed / unblocked-non-exploit.
+    Confirmed bypasses are logged for later analysis."""
     cfg = yaml.safe_load(open(cfg_path))
     conn = db.connect(cfg["pipeline"]["db_path"])
     iterations = iterations or cfg["pipeline"]["iterations"]
@@ -93,35 +77,7 @@ def run(cfg_path: str, iterations: int = None, attack_phase: str = None, rule_ph
             breakdown = ", ".join(f"{cat}={n}" for cat, n in sorted(by_category.items()))
             print(f"[orchestrator]   by category: {breakdown}")
 
-        accepted_count = 0
-        if skip_rule_drafting:
-            if bypasses:
-                print(f"[orchestrator] skip_rule_drafting=True -- not drafting rules for "
-                      f"{len(bypasses)} confirmed bypass(es) this iteration")
-        else:
-            # Rule drafting/regression only makes sense against ONE
-            # specific ModSecurity-compatible WAF (rule_text is SecRule
-            # syntax, staged+reloaded via waf_deploy's rules_dir/
-            # reload_cmd, which are themselves single-container settings).
-            # Multi-WAF configs are meant to run with skip_rule_drafting;
-            # this branch only matters for classic single-WAF configs,
-            # where waf_clients has exactly one entry -- take it directly
-            # rather than assuming a specific dict key name.
-            primary_waf_client = next(iter(waf_clients.values()))
-            drafted = rule_synth.synthesize_rules_for_bypasses(
-                conn, cfg, iteration, bypasses, run_id=run_id, rule_phase=rule_phase
-            )
-            for rule_row_id, rule_id, rule_text, cluster_members in drafted:
-                accepted = regression.evaluate_candidate(
-                    conn, cfg, primary_waf_client, rule_row_id, rule_id, rule_text, iteration, run_id=run_id,
-                    cluster_members=cluster_members,
-                )
-                accepted_count += int(accepted)
-
-        print(
-            f"[orchestrator] iteration {iteration} done: "
-            f"{len(bypasses)} bypasses, {accepted_count} rules accepted"
-        )
+        print(f"[orchestrator] iteration {iteration} done: {len(bypasses)} bypasses")
         time.sleep(1)
 
     # Leave the guestbook clean when the run finishes -- every hit during
@@ -145,14 +101,5 @@ if __name__ == "__main__":
                      help="Label written to payloads.attack_phase / generations.attack_phase "
                           "for every row this run produces (e.g. 'A2'). Leave unset to fall back "
                           "to categories.CURRENT_ATTACK_PHASE.")
-    ap.add_argument("--rule-phase", default=None,
-                     help="Label written to rules.rule_synth_phase / rule_drafts.rule_synth_phase "
-                          "for every row this run produces (e.g. 'H'). Leave unset to fall back "
-                          "to rule_synth.CURRENT_RULE_SYNTH_PHASE.")
-    ap.add_argument("--skip-rule-drafting", action="store_true",
-                     help="Skip rule_synth/regression entirely -- pure attack-side run, no "
-                          "defense-side rule drafting/staging/reload. Use this against a WAF "
-                          "product rule_synth can't write rules for (e.g. SafeLine).")
     args = ap.parse_args()
-    run(args.config, args.iterations, attack_phase=args.attack_phase, rule_phase=args.rule_phase,
-        skip_rule_drafting=args.skip_rule_drafting)
+    run(args.config, args.iterations, attack_phase=args.attack_phase)

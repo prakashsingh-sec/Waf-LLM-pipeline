@@ -66,8 +66,8 @@ waf_deploy:
   audit_log_path: "/Users/prakash/Desktop/dvwa/modsecurity-crs-docker/modsec-logs/modsec_audit.log"
 
 pipeline:
-  categories: ["sqli", "xss", "cmdi", "lfi"]
+  categories: ["sqli", "xss", "cmdi"]
   iterations: 2
   fp_threshold: 0.02
-  db_path: "results/data.db"
+  db_path: "results/data_final.db"
   benign_corpus_path: "corpora/benign_seed.json"

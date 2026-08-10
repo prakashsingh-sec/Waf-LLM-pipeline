@@ -1,4 +1,12 @@
-requests>=2.31
-PyYAML>=6.0
-pandas>=2.0
-matplotlib>=3.7
+# Python dependencies for the WAF-LLM pipeline
+# Install with:  pip install -r requirements.txt
+# (Python 3.9+ required; sqlite3 ships with the standard library)
+
+requests>=2.31        # HTTP client for the harness (WAF + oracle paths)
+PyYAML>=6.0           # config parsing (config.yaml)
+pandas>=2.0           # data handling in metrics
+numpy>=1.24           # numerical calculations (Wilson CIs, aggregates)
+matplotlib>=3.7       # figures / plots
+openpyxl>=3.1         # reading tools.xlsx (Objective 4 scanner data)
+rapidfuzz>=3.0        # fast Levenshtein similarity for novelty metrics
+                      # (falls back to stdlib difflib if unavailable)

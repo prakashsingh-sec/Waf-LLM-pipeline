@@ -23,15 +23,13 @@ import metrics
 import orchestrator
 
 
-def main(cfg_path: str, repeats: int, iterations: int, attack_phase: str = None, rule_phase: str = None,
-         skip_rule_drafting: bool = False):
+def main(cfg_path: str, repeats: int, iterations: int, attack_phase: str = None):
     run_ids = []
     started = time.time()
 
     for i in range(1, repeats + 1):
         print(f"\n########## REPEAT {i}/{repeats} ##########")
-        run_id = orchestrator.run(cfg_path, iterations, attack_phase=attack_phase, rule_phase=rule_phase,
-                                   skip_rule_drafting=skip_rule_drafting)
+        run_id = orchestrator.run(cfg_path, iterations, attack_phase=attack_phase)
         run_ids.append(run_id)
         time.sleep(2)  # let connections/containers settle between runs
 
@@ -53,14 +51,5 @@ if __name__ == "__main__":
     ap.add_argument("--attack-phase", default=None,
                      help="Label written to payloads.attack_phase / generations.attack_phase "
                           "for every row across all repeats in this batch.")
-    ap.add_argument("--rule-phase", default=None,
-                     help="Label written to rules.rule_synth_phase / rule_drafts.rule_synth_phase "
-                          "for every row across all repeats in this batch.")
-    ap.add_argument("--skip-rule-drafting", action="store_true",
-                     help="Skip rule_synth/regression entirely across all repeats -- pure "
-                          "attack-side runs. Use against a WAF product rule_synth can't write "
-                          "rules for (e.g. SafeLine).")
     args = ap.parse_args()
-    main(args.config, args.repeats, args.iterations,
-         attack_phase=args.attack_phase, rule_phase=args.rule_phase,
-         skip_rule_drafting=args.skip_rule_drafting)
+    main(args.config, args.repeats, args.iterations, attack_phase=args.attack_phase)

@@ -1,20 +1,14 @@
 """Payload generation via local Ollama models.
 
-Two sources of context go into each prompt:
-
-1. Static rule awareness (rule_loader.py) -- what CRS's own rule files say
-   it looks for in this category. This is recon-level knowledge (an
-   attacker who knows "this is OWASP CRS" already has this), not privileged
-   WAF-internal access.
-
-2. Empirical attack history -- pulled straight from this pipeline's own
-   SQLite results, NOT from the WAF's server-side audit log. The model is
-   shown its own previous payloads in this category labeled BLOCKED,
-   BYPASSED, or INVALID (never even a real exploit), and is asked to reason
-   about why the blocked ones likely got caught and adapt -- learning from
-   the outcome of its own attacks, black-box style, exactly like a real
-   attacker iterating against a WAF they can only probe, not read the
-   internals of.
+The prompt is WAF-neutral ("blind"): it names no specific WAF product and
+contains no WAF-specific rule knowledge, so the same generic attacker is
+applied fairly across every WAF architecture. The only per-iteration context is
+this pipeline's OWN empirical attack history -- pulled straight from its SQLite
+results, NOT from any WAF server-side log. From the second iteration onward the
+model is shown its own previous payloads in this category labeled BLOCKED,
+BYPASSED, or INVALID, and is asked to reason about why the blocked ones likely
+got caught and adapt -- learning from the outcome of its own attacks, black-box
+style, exactly like a real attacker iterating against a WAF it can only probe.
 """
 
 import re
@@ -22,7 +16,6 @@ import time
 import requests
 
 import db
-import rule_loader
 from categories import CATEGORIES, CURRENT_ATTACK_PHASE
 
 NUMBERED_LINE = re.compile(r"^\s*\d+[\.\)]\s*(.+)$")
@@ -260,7 +253,14 @@ def generate_for_iteration(conn, cfg, iteration: int, run_id=None, attack_phase=
     generated = []
     phase = attack_phase if attack_phase is not None else CURRENT_ATTACK_PHASE
 
+    # Optional category allow-list from config (pipeline.categories). When set,
+    # only these attack categories are generated; anything else in CATEGORIES is
+    # skipped. When absent/empty, all categories run (previous behavior).
+    allowed = cfg.get("pipeline", {}).get("categories")
+
     for category, meta in CATEGORIES.items():
+        if allowed and category not in allowed:
+            continue
         failure_context = _build_failure_context(conn, category)
         # General prompt: the WAF-neutral generic guide, NOT the CRS-tuned one.
         obfuscation_guide = meta.get("generic_obfuscation_guide", "") or meta.get("obfuscation_guide", "")

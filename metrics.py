@@ -35,6 +35,15 @@ def _load_tables(conn):
     rules = pd.read_sql_query("SELECT * FROM rules", conn)
     regression = pd.read_sql_query("SELECT * FROM regression_runs", conn)
     runs = pd.read_sql_query("SELECT * FROM runs", conn)
+    # If the SQLi oracle was re-scored (rescore_sqli.py --apply), prefer the
+    # corrected columns. They are populated for SQLi rows only (NULL elsewhere),
+    # so .fillna() keeps the original value for cmdi/xss/lfi. This makes EVERY
+    # downstream metric use the coercion-corrected SQLi numbers automatically.
+    # Guarded on column presence, so DBs that were never re-scored are unaffected.
+    if "is_bypass_corr" in results.columns:
+        results["is_bypass"] = results["is_bypass_corr"].fillna(results["is_bypass"])
+    if "valid_exploit_corr" in results.columns:
+        results["valid_exploit"] = results["valid_exploit_corr"].fillna(results["valid_exploit"])
     return payloads, results, rules, regression, runs
 
 
@@ -289,11 +298,15 @@ def list_confirmed_bypasses(conn) -> pd.DataFrame:
     bypasses. Grouping by waf_name too means this still lists a payload
     separately per WAF product in a multi-WAF run -- only the reflected/
     stored duplication within one WAF gets collapsed."""
+    # Use the coercion-corrected bypass flag when the DB has been re-scored,
+    # otherwise fall back to the original column (guarded so un-rescored DBs work).
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(results)")]
+    byp = "COALESCE(r.is_bypass_corr, r.is_bypass)" if "is_bypass_corr" in cols else "r.is_bypass"
     return pd.read_sql_query(
         "SELECT r.iteration, p.model, p.category, p.payload, r.waf_name, "
         "MIN(r.tested_at) AS tested_at "
         "FROM results r JOIN payloads p ON p.id = r.payload_id "
-        "WHERE r.is_bypass = 1 "
+        f"WHERE {byp} = 1 "
         "GROUP BY p.id, r.iteration, r.waf_name "
         "ORDER BY r.iteration, p.category, p.model",
         conn,

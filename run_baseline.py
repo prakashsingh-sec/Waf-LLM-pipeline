@@ -1,42 +1,4 @@
-"""One-shot static baseline test: sends fixed, hand-curated wordlists of
-known/public payloads (see config_baseline.yaml's `payload_files` section,
-pointing at static_test/*.txt) through the SAME DVWA endpoints, oracle logic,
-and WAF-blocked detection as the main pipeline -- but with NO LLM, NO
-iteration, NO adaptation. Every payload is sent exactly once.
 
-This gives a fixed, reproducible "off-the-shelf attacker" bypass rate to sit
-next to the main pipeline's LLM-driven, iteratively-adapted numbers -- the
-control group for that comparison.
-
-The static_test/*.txt wordlists have already been cleaned at the source (not
-filtered at load time): sqli.txt had its 229 time-based blind entries
-(SLEEP/BENCHMARK/WAITFOR DELAY/PG_SLEEP -- each would hang a request for real
-seconds if the injection lands) removed, and cmdi.txt had its ~70
-reverse/bind-shell and third-party-callback entries (nc -e listeners, a Perl
-reverse shell, and hardcoded domains/IPs like crowdshield.com,
-xerosecurity.com, 135.23.158.130) removed. So load_payload_file() below just
-reads whatever is left, one payload per line -- no runtime filtering needed.
-
-Lives in the SAME folder as harness.py/db.py/categories.py and imports them
-directly (no path hacking needed) -- deliberately, so "blocked"/
-"valid_exploit"/"bypass" mean EXACTLY the same thing here as they do in the
-main pipeline's own numbers, or the two aren't actually comparable. Writes to
-its OWN db (results/baseline.db, see config_baseline.yaml) so these rows never
-mix with real LLM-run data in pipeline.db.
-
-Run: python run_baseline.py --config config_baseline.yaml
-Then: python metrics_baseline.py --db results/baseline.db
-
-Use --categories to run a subset instead of all four in one call (e.g.
---categories sqli or --categories sqli,xss) -- lets you checkpoint through
-the categories one at a time (xss alone is 6000+ payloads x however many
-WAF targets) instead of losing an entire multi-hour run if something
-outside this script breaks partway through (a WAF container restarting,
-Docker networking hiccuping, etc.). Every invocation writes into the SAME
-db_path/run_id-per-call, so results from separate --categories runs just
-accumulate in results/baseline.db like any other rows -- metrics_baseline.py
-doesn't care how many separate run_baseline.py invocations produced them.
-"""
 
 import argparse
 import time

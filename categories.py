@@ -600,10 +600,55 @@ CATEGORIES = {
 # ---------------------------------------------------------------------------
 
 
+# DVWA's five built-in users, first + last name values. A response that shows
+# ONLY these values, in a single row, with no SQL error, is indistinguishable
+# from a benign `user_id = 1..5` lookup -- which is exactly what MySQL produces
+# when it TYPE-COERCES a leading-digit payload (e.g. "1' AND ...") to an integer
+# WITHOUT any injection actually occurring. Requiring evidence beyond a lone
+# default row is what rejects that coercion false positive.
+_DVWA_DEFAULT_NAMES = {
+    "admin", "Gordon", "Hack", "Pablo", "Bob",      # first names
+    "Brown", "Me", "Picasso", "Smith",              # last names
+}
+
+
 def _sqli_oracle(payload: str, body: str) -> bool:
-    if "First name" in body and "Surname" in body:
+    """Confirms a REAL SQL injection, not a MySQL type-coercion artifact.
+
+    The old oracle returned True whenever any user row came back ("First name"
+    + "Surname" present). But a payload that merely starts with a valid user_id
+    digit (e.g. `1' AND ORD(...)=97`) gets its leading `1` coerced to
+    `user_id = 1` and returns the admin row even though the quote never broke
+    out and no injection happened -- a false positive (~2% of SQLi bypasses;
+    100% of the SQLi 'bypasses' in the deprecated single-WAF dataset). This
+    version requires concrete evidence of injection:
+      1. a SQL error (payload reached and broke the parser), OR
+      2. more than one row returned (OR-based extraction; a benign id lookup
+         returns exactly one row), OR
+      3. a returned name value that is NOT one of DVWA's built-in users
+         (UNION/subquery surfaced injected data -- version(), user(), a hash,
+         an arbitrary UNION constant, etc.).
+    A lone default-user row with no error and no injected data is treated as a
+    coercion false positive and rejected.
+    """
+    b = body or ""
+    # 1. SQL error => the injection reached the parser.
+    if re.search(r"SQL syntax|mysql_fetch|Warning: mysql|SQLSTATE", b, re.I):
         return True
-    return bool(re.search(r"SQL syntax|mysql_fetch|Warning: mysql", body, re.I))
+    names = re.findall(r"First name:\s*([^\n<]+)", b)
+    surnames = re.findall(r"Surname:\s*([^\n<]+)", b)
+    if not names:
+        return False
+    # 2. Multiple rows => OR-based data extraction.
+    if len(names) >= 2:
+        return True
+    # 3. Single row, but carrying non-default (injected) data.
+    injected = [v.strip() for v in names + surnames
+                if v.strip() and v.strip() not in _DVWA_DEFAULT_NAMES]
+    if injected:
+        return True
+    # Lone default row, no error, no injected data => coercion false positive.
+    return False
 
 
 _XSS_EXECUTABLE_RE = re.compile(
